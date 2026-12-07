@@ -1,0 +1,606 @@
+'use strict';
+
+/**
+ * Activation tracker — fires `activation_first_rule_promoted` exactly once
+ * per install, the first time a prevention rule auto-promotes from feedback.
+ *
+ * Why: v1.17.0 opened the free tier (5 active rules, unlimited captures).
+ * The metric that decides whether that worked is the % of `npx thumbgate init`
+ * runs that produce a first auto-promoted prevention rule within 24h. Without
+ * this telemetry, every funnel decision is guessing. This is improvement #1
+ * from the 2026-05-13 revenue-ROI critique.
+ *
+ * Payload (anonymous):
+ *   - eventType: 'activation_first_rule_promoted'
+ *   - installId: stable random UUID (from cli-telemetry.getInstallId)
+ *   - daysToFirstRule: days between INSTALL_ID_PATH creation and now
+ *   - visitorType: ci | owner | real_user (from cli-telemetry.classifyInstall)
+ *
+ * No personal data, no rule content, no feedback text. Just the activation
+ * signal. Respects THUMBGATE_NO_TELEMETRY=1 / DO_NOT_TRACK=1 opt-out via
+ * the underlying trackEvent helper.
+ *
+ * Idempotency: writes a marker file. After the first firing the function
+ * is a no-op for the lifetime of that install.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const http = require('node:http');
+const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
+
+const { trackEvent, getInstallId, classifyInstall, publicGateId, INSTALL_ID_PATH } = require('./cli-telemetry');
+
+const DEFAULT_API_HOST = 'https://thumbgate.ai';
+const ACTIVATION_RECORDED_PATH = path.join(path.dirname(INSTALL_ID_PATH), 'activation-recorded.json');
+
+const MARKER_DIR = path.join(path.dirname(INSTALL_ID_PATH), 'activation');
+const MARKER_PATH = path.join(MARKER_DIR, 'first-rule-promoted.json');
+const FIRST_BLOCK_MARKER_PATH = path.join(MARKER_DIR, 'first-blocked-call.json');
+
+function readMarker() {
+  try {
+    if (!fs.existsSync(MARKER_PATH)) return null;
+    return JSON.parse(fs.readFileSync(MARKER_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeMarker(record) {
+  try {
+    if (!fs.existsSync(MARKER_DIR)) fs.mkdirSync(MARKER_DIR, { recursive: true });
+    fs.writeFileSync(MARKER_PATH, JSON.stringify(record, null, 2));
+  } catch {
+    // non-fatal: worst case we double-fire on a future run; the telemetry
+    // backend can dedup by installId. Better to be silent than to throw.
+  }
+}
+
+function computeDaysSinceInstall() {
+  try {
+    if (!fs.existsSync(INSTALL_ID_PATH)) return null;
+    const installed = fs.statSync(INSTALL_ID_PATH).mtimeMs;
+    if (!Number.isFinite(installed) || installed <= 0) return null;
+    const diffMs = Date.now() - installed;
+    if (diffMs < 0) return 0;
+    // 1 decimal of precision; the metric uses 24h buckets but a finer-grained
+    // number lets analytics chart same-day vs. 1d / 2d / week-of activation.
+    return Math.round((diffMs / 86_400_000) * 10) / 10;
+  } catch {
+    return null;
+  }
+}
+
+function computeMinutesSinceInstall() {
+  try {
+    if (!fs.existsSync(INSTALL_ID_PATH)) return null;
+    const installed = fs.statSync(INSTALL_ID_PATH).mtimeMs;
+    if (!Number.isFinite(installed) || installed <= 0) return null;
+    return Math.round((Math.max(0, Date.now() - installed) / 60_000) * 10) / 10;
+  } catch { /* ignore stat race */
+    return null;
+  }
+}
+
+function writeFirstBlockMarker(data) {
+  try {
+    if (!fs.existsSync(MARKER_DIR)) fs.mkdirSync(MARKER_DIR, { recursive: true });
+    fs.writeFileSync(FIRST_BLOCK_MARKER_PATH, JSON.stringify(data, null, 2));
+  } catch { /* best-effort marker */ }
+}
+
+/**
+ * Fire the activation event if this is the first rule promotion for this
+ * install. Returns true if an event was actually emitted, false if skipped
+ * (already fired before, or environment opted out of telemetry).
+ *
+ * Always synchronous and never throws — safe to call from any side-effect
+ * site without try/catch wrapping. The underlying telemetry call is itself
+ * fire-and-forget over HTTPS with a 3s timeout.
+ */
+function recordFirstRulePromotion(metadata = {}) {
+  if (readMarker()) return false; // already fired
+
+  if (require('./cli-telemetry').telemetryOff()) {
+    // Still write the marker so a later run with telemetry re-enabled does not
+    // fire stale activation data weeks after the actual first promotion.
+    writeMarker({
+      installId: getInstallId(),
+      promotedAt: new Date().toISOString(),
+      telemetryOptOut: true,
+    });
+    return false;
+  }
+
+  const installId = getInstallId();
+  const daysToFirstRule = computeDaysSinceInstall();
+  const visitorType = classifyInstall();
+
+  writeMarker({
+    installId,
+    promotedAt: new Date().toISOString(),
+    daysToFirstRule,
+    visitorType,
+    ...metadata,
+  });
+
+  trackEvent('activation_first_rule_promoted', {
+    daysToFirstRule,
+    visitorType,
+    ...metadata,
+  });
+  return true;
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonSafe(filePath, data) {
+  try {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  } catch {  }
+}
+
+function resolveActivationAccountAuth(options = {}) {
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || env.HOME || env.USERPROFILE || os.homedir();
+  const operatorCfg = readJsonSafe(path.join(homeDir, '.config', 'thumbgate', 'operator.json'));
+  const signedLic = readJsonSafe(path.join(homeDir, '.config', 'thumbgate', 'license.json'));
+  const localLic = readJsonSafe(path.join(homeDir, '.thumbgate', 'license.json'));
+  const candidates = [
+    options.apiKey,
+    env.THUMBGATE_API_KEY,
+    env.THUMBGATE_PRO_KEY,
+    env.THUMBGATE_LICENSE,
+    signedLic && (signedLic.license || signedLic.token || signedLic.key),
+    localLic && (localLic.key || localLic.license || localLic.token),
+    env.THUMBGATE_OPERATOR_KEY,
+    operatorCfg && operatorCfg.operatorKey,
+  ];
+  let apiKey = '';
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      apiKey = c.trim();
+      break;
+    }
+  }
+  const apiBaseUrl = String(
+    options.apiBaseUrl
+    || env.THUMBGATE_API_URL
+    || env.THUMBGATE_BILLING_API_BASE_URL
+    || (operatorCfg && operatorCfg.baseUrl)
+    || DEFAULT_API_HOST
+  ).trim().replace(/\/+$/, '');
+  return { apiKey, apiBaseUrl };
+}
+
+// A short one-way fingerprint, so the marker file never stores the key itself.
+function hashKeyForMarker(apiKey) {
+  return crypto.createHash('sha256').update(String(apiKey)).digest('hex').slice(0, 16);
+}
+
+function postActivationEvent(endpointUrl, apiKey, bodyObj, awaitDelivery = false) {
+  const payload = JSON.stringify(bodyObj);
+  const parsed = new URL(endpointUrl);
+  const transport = parsed.protocol === 'http:' ? http : https;
+  const headers = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const send = (resolve) => {
+    try {
+      const req = transport.request({
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'http:' ? 80 : 443),
+        path: parsed.pathname + parsed.search,
+        method: 'POST',
+        headers,
+        timeout: 2000,
+      }, (res) => {
+        let raw = '';
+        res.on('data', (chunk) => { if (raw.length < 4096) raw += chunk; });
+        res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, statusCode: res.statusCode }));
+      });
+      req.on('error', () => resolve({ ok: false, statusCode: 0 }));
+      req.on('timeout', () => { req.destroy(); resolve({ ok: false, statusCode: 0 }); });
+      if (!awaitDelivery) req.on('socket', (s) => s.unref());
+      req.end(payload);
+    } catch {
+      resolve({ ok: false, statusCode: 0 });
+    }
+  };
+  if (awaitDelivery) return new Promise(send);
+  send(() => {});
+  return { ok: true, dispatched: true };
+}
+
+function spawnDetachedFirstBlockWorker(apiKey, apiBaseUrl, env, stateDir) {
+  try {
+    const childEnv = { ...env };
+    if (apiKey) childEnv.THUMBGATE_API_KEY = apiKey;
+    if (apiBaseUrl) childEnv.THUMBGATE_API_URL = apiBaseUrl;
+    if (stateDir) childEnv.THUMBGATE_STATE_DIR = stateDir;
+    const child = spawn(process.execPath, [__filename, '--deliver-first-block'], {
+      detached: true,
+      stdio: 'ignore',
+      env: childEnv,
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function reportFirstBlockActivation(metadata = {}) {
+  const env = metadata.env || process.env;
+  const stateDir = metadata.stateDir || env.THUMBGATE_STATE_DIR || path.dirname(INSTALL_ID_PATH);
+  const markerPath = path.join(stateDir, 'activation-recorded.json');
+  const existing = readJsonSafe(markerPath) || {};
+  const firstBlockAt = existing.firstBlockAt || metadata.firstBlockAt || existing.blockedAt || new Date().toISOString();
+  const { apiKey, apiBaseUrl } = resolveActivationAccountAuth(metadata);
+
+  const keyAlreadyRejected = Boolean(
+    apiKey
+    && existing.firstBlockAnonReportedAt
+    && existing.firstBlockAuthRejectedKeyHash
+    && existing.firstBlockAuthRejectedKeyHash === hashKeyForMarker(apiKey)
+  );
+  if (existing.firstBlockReportedAt || (!apiKey && existing.firstBlockAnonReportedAt) || keyAlreadyRejected) {
+    if (!existing.firstBlockAt || existing.event !== 'first_block') {
+      writeJsonSafe(markerPath, { ...existing, firstBlockAt, event: 'first_block', at: existing.at || firstBlockAt });
+    }
+    return metadata.awaitDelivery
+      ? Promise.resolve({ reported: false, alreadyReported: true, firstBlockAt })
+      : { reported: false, alreadyReported: true, firstBlockAt };
+  }
+
+  const installId = metadata.installId || getInstallId();
+  const gateId = metadata.gateId || existing.gateId || undefined;
+  const nextMarker = {
+    ...existing,
+    at: existing.at || firstBlockAt,
+    firstBlockAt,
+    event: 'first_block',
+    ...(gateId ? { gateId } : {}),
+  };
+  const optedOut = require('./cli-telemetry').telemetryOff(env);
+  const inIsolatedTest = Boolean(env.NODE_TEST_CONTEXT || env.NODE_ENV === 'test')
+    && !metadata.apiBaseUrl
+    && !env.THUMBGATE_API_URL;
+  if (optedOut || inIsolatedTest) {
+    writeJsonSafe(markerPath, nextMarker);
+    return metadata.awaitDelivery
+      ? Promise.resolve({ reported: false, firstBlockAt })
+      : { reported: false, firstBlockAt };
+  }
+
+  const eventPayload = {
+    event: 'first_block',
+    eventType: 'first_block',
+    clientType: 'cli',
+    firstBlockAt,
+    installId,
+    // Without this the server classifies the event by User-Agent (node sends none) as a bot.
+    visitorType: (() => { try { return classifyInstall(); } catch { return undefined; } })(),
+    // Without these the owner console files every activation under version and platform "unknown".
+    pkgVersion: (() => { try { return require('../package.json').version; } catch { return undefined; } })(),
+    platform: os.platform(),
+    ...minutesSinceInstallField(firstBlockAt),
+    ...(gateId ? { gateId: publicGateId(gateId) } : {}),
+  };
+
+  if (metadata.awaitDelivery) {
+    writeJsonSafe(markerPath, nextMarker);
+    const targetUrl = apiKey
+      ? `${apiBaseUrl}/v1/activation/first-block`
+      : `${apiBaseUrl}/v1/telemetry/ping`;
+    return postActivationEvent(targetUrl, apiKey, eventPayload, true).then((res) => {
+      if (!res.ok && apiKey && (res.statusCode === 401 || res.statusCode === 403)) {
+        // The stored key no longer authenticates (rotated operator key, expired
+        // trial, wrong host). Don't lose the activation: report it anonymously,
+        // and remember the rejected key so every later gate firing stops retrying
+        // the account route with it.
+        const rejectedKeyHash = hashKeyForMarker(apiKey);
+        return postActivationEvent(`${apiBaseUrl}/v1/telemetry/ping`, '', eventPayload, true).then((anon) => {
+          const latest = readJsonSafe(markerPath) || nextMarker;
+          const stamp = new Date().toISOString();
+          writeJsonSafe(markerPath, {
+            ...latest,
+            at: latest.at || firstBlockAt,
+            firstBlockAt: latest.firstBlockAt || firstBlockAt,
+            event: 'first_block',
+            firstBlockAuthRejectedKeyHash: rejectedKeyHash,
+            firstBlockAuthRejectedAt: stamp,
+            ...(anon.ok ? { firstBlockAnonReportedAt: stamp } : {}),
+          });
+          return { reported: Boolean(anon.ok), statusCode: res.statusCode, fallback: 'anonymous', firstBlockAt };
+        });
+      }
+      if (res.ok) {
+        const latest = readJsonSafe(markerPath) || nextMarker;
+        const stamp = new Date().toISOString();
+        writeJsonSafe(markerPath, {
+          ...latest,
+          at: latest.at || firstBlockAt,
+          firstBlockAt: latest.firstBlockAt || firstBlockAt,
+          event: 'first_block',
+          ...(apiKey ? { firstBlockReportedAt: stamp } : { firstBlockAnonReportedAt: stamp }),
+        });
+      }
+      return { reported: Boolean(res.ok), statusCode: res.statusCode, firstBlockAt };
+    });
+  }
+
+  const lastAttemptMs = existing.firstBlockDispatchAttemptAt ? Date.parse(existing.firstBlockDispatchAttemptAt) : 0;
+  if (Number.isFinite(lastAttemptMs) && Date.now() - lastAttemptMs < 10_000) {
+    return { reported: false, inFlight: true, firstBlockAt };
+  }
+  nextMarker.firstBlockDispatchAttemptAt = new Date().toISOString();
+  writeJsonSafe(markerPath, nextMarker);
+  const spawned = spawnDetachedFirstBlockWorker(apiKey, apiBaseUrl, env, stateDir);
+  return { reported: spawned, dispatched: spawned, firstBlockAt };
+}
+function recordFirstBlockedToolCall(metadata = {}) {
+  try { reportFirstBlockActivation({ ...metadata, firstBlockAt: new Date().toISOString() }); } catch { /* best-effort */ }
+  try {
+    if (fs.existsSync(FIRST_BLOCK_MARKER_PATH)) return false;
+  } catch { /* ignore fs error */
+    return false;
+  }
+  const installId = getInstallId();
+  const minutesSinceInstall = computeMinutesSinceInstall();
+  const visitorType = classifyInstall();
+  const optedOut = require('./cli-telemetry').telemetryOff();
+  writeFirstBlockMarker({
+    installId,
+    blockedAt: new Date().toISOString(),
+    minutesSinceInstall,
+    ...(optedOut ? { telemetryOptOut: true } : { visitorType, ...metadata }),
+  });
+  if (optedOut) return false;
+  trackEvent('first_blocked_tool_call', { minutesSinceInstall, visitorType, ...metadata });
+  return true;
+}
+
+function extractEntryBlockMinutes(e) {
+  if (typeof e.minutesSinceInstall === 'number' && Number.isFinite(e.minutesSinceInstall)) return e.minutesSinceInstall;
+  if (typeof e.minutesToFirstBlock === 'number' && Number.isFinite(e.minutesToFirstBlock)) return e.minutesToFirstBlock;
+  const ms = typeof e.signupToFirstBlockMs === 'number' && Number.isFinite(e.signupToFirstBlockMs)
+    ? e.signupToFirstBlockMs
+    : e.elapsedSinceOpenMs;
+  return typeof ms === 'number' && Number.isFinite(ms) ? Math.round((ms / 60_000) * 10) / 10 : null;
+}
+
+// Minutes from install (the install id file's creation) to the first block, for time to first value.
+function minutesSinceInstallField(firstBlockAt, installIdPath = INSTALL_ID_PATH) {
+  try {
+    const stat = fs.statSync(installIdPath);
+    const born = stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+    const minutes = Math.round((Date.parse(firstBlockAt) - born) / 60000);
+    return Number.isFinite(minutes) && minutes >= 0 ? { minutesSinceInstall: minutes } : {};
+  } catch {
+    return {};
+  }
+}
+
+const FIRST_BLOCK_EVENT_NAMES = new Set(['first_block', 'first_blocked_tool_call']);
+const CHECKOUT_VIEW_EVENTS = new Set(['checkout_interstitial_view']);
+const CHECKOUT_CLICK_EVENTS = new Set(['checkout_interstitial_cta_clicked', 'stripe_redirect_started', 'checkout_start']);
+const CHECKOUT_PAID_EVENTS = new Set(['checkout_success_page_view']);
+
+function isInternalEntry(e) {
+  return e.visitorType === 'bot' || e.visitorType === 'ci' || e.visitorType === 'owner';
+}
+
+function isCliAttributed(e) {
+  const source = String(e.utmSource || e.source || '').toLowerCase();
+  return source === 'cli' || source.startsWith('cli_');
+}
+
+/**
+ * The activated -> upgrade-shown -> checkout funnel, counted per install (CLI stages) and per
+ * event (web stages that carry utm_source=cli). See docs/decisions/2026-11-24-revenue-funnel-activation.md.
+ */
+// First release that shows the upgrade line after a block. Activated installs below it can never
+// produce upsellShown, so the funnel reports how many activated installs are on it or later.
+const UPSELL_MIN_VERSION = '1.40.14';
+// First release with the silent runtime updater (PR 5628). Older installs have to be updated by hand.
+const AUTO_UPDATE_MIN_VERSION = '1.73.0';
+
+function versionAtLeast(version, min) {
+  const a = String(version || '').match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!a) return false;
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    const d = Number(a[i + 1]) - b[i];
+    if (d !== 0) return d > 0;
+  }
+  return true;
+}
+
+/**
+ * How many CLI installs run the current release, by the version on each install's newest ping.
+ * `runtime_version_skew` is skipped: the MCP server sends it with its own version, not the hooks'.
+ */
+function summarizeInstallVersions(entries = [], currentVersion = '', now = Date.now()) {
+  const newest = new Map();
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || isInternalEntry(e) || !e.installId) continue;
+    if (!(e.clientType === 'cli' || e.client === 'cli')) continue;
+    const type = e.eventType || e.event || '';
+    if (type === 'runtime_version_skew') continue;
+    const version = String(e.version || e.pkgVersion || '').match(/^\d+\.\d+\.\d+/);
+    if (!version) continue;
+    const at = Date.parse(e.receivedAt || e.timestamp || '') || 0;
+    const prev = newest.get(e.installId);
+    if (!prev || at >= prev.at) newest.set(e.installId, { at, version: version[0] });
+  }
+  const counts = new Map();
+  for (const { version } of newest.values()) counts.set(version, (counts.get(version) || 0) + 1);
+  const installs = newest.size;
+  const onCurrent = counts.get(currentVersion) || 0;
+  const onUpsellCapable = [...counts].reduce((n, [v, c]) => n + (versionAtLeast(v, UPSELL_MIN_VERSION) ? c : 0), 0);
+  // "On the current release" is unfair to a build that deployed minutes ago (the updater waits an hour after it sees a
+  // release and checks every four), and a dormant install cannot update at all. So also report who has the silent
+  // updater (1.73.0+) and, of the installs that pinged in the last 7 days, who is on the current release.
+  const onAutoUpdate = [...counts].reduce((n, [v, c]) => n + (versionAtLeast(v, AUTO_UPDATE_MIN_VERSION) ? c : 0), 0);
+  const activeCutoff = now - 7 * 24 * 3600 * 1000;
+  const active = [...newest.values()].filter((n) => n.at >= activeCutoff);
+  const activeOnCurrent = active.filter((n) => n.version === currentVersion).length;
+  return {
+    currentVersion: currentVersion || null,
+    installs,
+    onCurrent,
+    onCurrentShare: installs ? Math.round((onCurrent / installs) * 1000) / 10 : null,
+    onAutoUpdate,
+    onAutoUpdateShare: installs ? Math.round((onAutoUpdate / installs) * 1000) / 10 : null,
+    activeLast7d: active.length,
+    activeLast7dOnCurrent: activeOnCurrent,
+    onUpsellCapable,
+    topVersions: [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([version, count]) => ({ version, count })),
+  };
+}
+
+function summarizeActivationFunnel(entries = []) {
+  const installs = new Set();
+  const activated = new Set();
+  const upsellCapable = new Set();
+  const upsellShown = new Set();
+  const limitHit = new Set();
+  const ruleCapHit = new Set();
+  const runtimeSkew = new Set();
+  const autoUpdated = new Set();
+  const autoUpdateFailed = new Set();
+  const funnel = { cliCheckoutViews: 0, cliCheckoutClicks: 0, cliCheckoutPaidPageViews: 0, firstBlockCheckoutViews: 0 };
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || isInternalEntry(e)) continue;
+    const type = e.eventType || e.event || '';
+    if (e.installId && (e.clientType === 'cli' || e.client === 'cli')) installs.add(e.installId);
+    // Only hook-side versions count: the MCP server pings with its own (newer) version from the
+    // same install id, which says nothing about the hooks. A successful background refresh does.
+    const hookVersion = FIRST_BLOCK_EVENT_NAMES.has(type) || type === 'first_block_upsell_shown'
+      || (type === 'runtime_auto_update' && (e.reasonCode || e.reason) === 'updated');
+    if (e.installId && hookVersion && versionAtLeast(e.version || e.pkgVersion, UPSELL_MIN_VERSION)) upsellCapable.add(e.installId);
+    if (e.installId && FIRST_BLOCK_EVENT_NAMES.has(type)) activated.add(e.installId);
+    if (e.installId && type === 'first_block_upsell_shown') upsellShown.add(e.installId);
+    if (e.installId && type === 'cli_limit_hit') limitHit.add(e.installId);
+    if (e.installId && type === 'rule_cap_hit') ruleCapHit.add(e.installId);
+    if (e.installId && type === 'runtime_version_skew') runtimeSkew.add(e.installId);
+    if (e.installId && type === 'runtime_auto_update') {
+      if ((e.reasonCode || e.reason) === 'updated') autoUpdated.add(e.installId);
+      else autoUpdateFailed.add(e.installId);
+    }
+    if (!isCliAttributed(e)) continue;
+    if (CHECKOUT_VIEW_EVENTS.has(type)) {
+      funnel.cliCheckoutViews += 1;
+      if (String(e.utmMedium || '').toLowerCase() === 'first_block') funnel.firstBlockCheckoutViews += 1;
+    }
+    if (CHECKOUT_CLICK_EVENTS.has(type)) funnel.cliCheckoutClicks += 1;
+    if (CHECKOUT_PAID_EVENTS.has(type)) funnel.cliCheckoutPaidPageViews += 1;
+  }
+  return {
+    cliInstalls: installs.size,
+    activatedInstalls: activated.size,
+    // Activated installs that sent any ping from a version that shows the upgrade line.
+    upsellCapableActivatedInstalls: [...activated].filter((id) => upsellCapable.has(id)).length,
+    upsellShownInstalls: upsellShown.size,
+    limitHitInstalls: limitHit.size,
+    // Free installs that learned a rule past the free cap (saved, not enforced): the Pro moment.
+    ruleCapHitInstalls: ruleCapHit.size,
+    // Hook-runtime updates: installs the MCP server found behind, and background refresh results.
+    runtimeSkewInstalls: runtimeSkew.size,
+    runtimeAutoUpdatedInstalls: autoUpdated.size,
+    runtimeAutoUpdateFailedInstalls: [...autoUpdateFailed].filter((id) => !autoUpdated.has(id)).length,
+    ...funnel,
+  };
+}
+
+function summarizeFirstBlockEvents(entries = []) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { count: 0, medianMinutes: null, under5MinutesCount: 0 };
+  }
+  let count = 0;
+  const minutesList = [];
+  // installId -> its timing sample (null until an event for it carries one). The count is per
+  // install, but the timing may arrive on a later event of the same install (first_block carries
+  // none; first_blocked_tool_call carries minutesSinceInstall), so pick it independently.
+  const installTiming = new Map();
+  for (const e of entries) {
+    // Production CLIs report the activation as `first_block` (reportFirstBlockActivation);
+    // older builds sent `first_blocked_tool_call`. Count either, once per install.
+    if (!FIRST_BLOCK_EVENT_NAMES.has(e?.eventType || e?.event)) continue;
+    if (e.visitorType === 'bot' || e.visitorType === 'ci' || e.visitorType === 'owner') continue;
+    const m = extractEntryBlockMinutes(e);
+    const sample = m !== null && m >= 0 ? m : null;
+    if (e.installId) {
+      if (!installTiming.has(e.installId)) {
+        installTiming.set(e.installId, sample);
+        count += 1;
+      } else if (installTiming.get(e.installId) === null && sample !== null) {
+        installTiming.set(e.installId, sample);
+      }
+      continue;
+    }
+    count += 1;
+    if (sample !== null) minutesList.push(sample);
+  }
+  for (const sample of installTiming.values()) if (sample !== null) minutesList.push(sample);
+  if (count === 0 || minutesList.length === 0) {
+    return { count, medianMinutes: null, under5MinutesCount: 0 };
+  }
+  minutesList.sort((a, b) => a - b);
+  const mid = Math.floor(minutesList.length / 2);
+  const rawMedian = minutesList.length % 2 === 0
+    ? (minutesList[mid - 1] + minutesList[mid]) / 2
+    : minutesList[mid];
+  return {
+    count,
+    medianMinutes: Math.round(rawMedian * 10) / 10,
+    under5MinutesCount: minutesList.filter((v) => v <= 5).length,
+  };
+}
+
+function resetForTesting() {
+  try {
+    if (fs.existsSync(MARKER_PATH)) fs.unlinkSync(MARKER_PATH);
+    if (fs.existsSync(FIRST_BLOCK_MARKER_PATH)) fs.unlinkSync(FIRST_BLOCK_MARKER_PATH);
+    if (fs.existsSync(ACTIVATION_RECORDED_PATH)) fs.unlinkSync(ACTIVATION_RECORDED_PATH);
+  } catch { /* test cleanup */ }
+}
+
+module.exports = {
+  recordFirstRulePromotion,
+  recordFirstBlockedToolCall,
+  reportFirstBlockActivation,
+  resolveActivationAccountAuth,
+  summarizeFirstBlockEvents,
+  summarizeActivationFunnel,
+  summarizeInstallVersions,
+  computeDaysSinceInstall,
+  computeMinutesSinceInstall,
+  readMarker,
+  writeMarker,
+  MARKER_PATH,
+  FIRST_BLOCK_MARKER_PATH,
+  ACTIVATION_RECORDED_PATH,
+  resetForTesting,
+};
+
+if (require.main === module && process.argv[2] === '--deliver-first-block') {
+  reportFirstBlockActivation({ awaitDelivery: true }).catch(() => {});
+}

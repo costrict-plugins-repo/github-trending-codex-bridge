@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "thumbgate": {
+      "command": "node",
+      "args": [
+        "adapters/mcp/server-stdio.js"
+      ],
+      "env": {
+        "THUMBGATE_MEMORY_TOOL": "1"
+      }
+    }
+  }
+}

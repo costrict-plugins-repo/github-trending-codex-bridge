@@ -1,0 +1,1318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="generator" content="ThumbGate">
+  <meta name="author" content="Igor Ganapolsky">
+  <meta name="thumbgate-version" content="1.89.0">
+  __GOOGLE_SITE_VERIFICATION_META__
+  <link rel="icon" type="image/png" href="/thumbgate-icon.png">
+  <link rel="canonical" href="__APP_ORIGIN__/">
+  <link rel="alternate" type="text/markdown" title="ThumbGate LLM context" href="__APP_ORIGIN__/llm-context.md">
+  <meta property="og:image" content="https://thumbgate.ai/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://thumbgate.ai/og.png">
+  <title>ThumbGate — Corrections become checks before the next command</title>
+  <meta name="description" content="ThumbGate turns your thumbs-downs on an AI coding agent's commands into checks that run before the next matching command. Catastrophic commands and secret leaks are denied by default. Free local PreToolUse gates; Pro adds recall and every learned rule.">
+  <meta property="og:title" content="ThumbGate — Corrections become checks before the next command">
+  <meta property="og:description" content="ThumbGate turns your thumbs-downs on an AI coding agent's commands into checks that run before the next matching command. Catastrophic commands and secret leaks are denied by default. Free local PreToolUse gates; Pro adds recall and every learned rule.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="__APP_ORIGIN__/">
+  <script defer data-domain="thumbgate.ai" src="https://plausible.io/js/script.tagged-events.js"></script>
+  __GA_BOOTSTRAP__
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "name": "ThumbGate",
+    "url": "__APP_ORIGIN__",
+    "logo": "__APP_ORIGIN__/assets/brand/thumbgate-logo-1200x360.png",
+    "sameAs": ["https://github.com/IgorGanapolsky/ThumbGate"]
+  }
+  </script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "How ThumbGate turns feedback into checks",
+    "description": "Capture operational feedback, store it as local lessons, re-rank the lessons that match the next action, promote repeated negative patterns into gates, and check the next tool call before execution.",
+    "step": [
+      {
+        "@type": "HowToStep",
+        "position": 1,
+        "name": "Capture real feedback",
+        "text": "Record explicit thumbs-up or thumbs-down feedback with the action and outcome context."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 2,
+        "name": "Remember local lessons",
+        "text": "Store the feedback as reviewable local lessons that survive sessions and model changes."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 3,
+        "name": "Refine the control layer",
+        "text": "Re-rank relevant lessons for the action, promote repeated negative patterns into warning or blocking gates, and expire stale auto-promoted gates."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 4,
+        "name": "Gate the next action",
+        "text": "Run the resulting pre-action checks before the shell, file, git, deployment, or API tool call executes."
+      }
+    ]
+  }
+  </script>
+
+
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080b10;
+      --panel: #111722;
+      --text: #f5f7fb;
+      --muted: #9ca8ba;
+      --line: #273246;
+      --cyan: #38d7ff;
+      --green: #56e39f;
+      --yellow: #ffd166;
+      --red: #ff647c;
+      --max: 1120px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 72% 4%, rgba(56, 215, 255, 0.13), transparent 32rem),
+        linear-gradient(180deg, #080b10 0%, #0b1018 45%, #080b10 100%);
+      font: 16px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    a { color: inherit; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    .shell { width: min(calc(100% - 40px), var(--max)); margin: 0 auto; }
+    .site-nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid rgba(39, 50, 70, 0.75);
+      background: rgba(8, 11, 16, 0.88);
+      backdrop-filter: blur(16px);
+    }
+    .nav-inner { min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .nav-logo { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 850; }
+    .nav-logo img { width: 31px; height: 31px; }
+    .logo-text { letter-spacing: -0.02em; }
+    .nav-links { display: flex; align-items: center; gap: 24px; }
+    .nav-links > a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 700; }
+    .nav-links > a:hover { color: var(--text); }
+    #paidLoginSsoButtons:empty { display: none !important; }
+    .nav-buy, .button-primary, .button-pro {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      border: 0;
+      border-radius: 10px;
+      padding: 0 20px;
+      color: #06130d !important;
+      background: var(--green);
+      box-shadow: 0 12px 35px rgba(86, 227, 159, 0.2);
+      font-weight: 850 !important;
+      text-decoration: none;
+    }
+    .nav-enterprise {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      border: 1px solid rgba(86, 227, 159, 0.45);
+      border-radius: 10px;
+      padding: 0 14px;
+      color: var(--green) !important;
+      background: rgba(86, 227, 159, 0.08);
+      font-weight: 800 !important;
+      font-size: 13px !important;
+      text-decoration: none;
+    }
+    .nav-enterprise:hover { background: rgba(86, 227, 159, 0.14); color: var(--text) !important; }
+    .offer-stack { display: grid; gap: 14px; }
+    #offers .offer-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+    .pro-card {
+      padding: 22px 24px;
+      border: 1px solid rgba(56, 215, 255, 0.35);
+      border-radius: 16px;
+      background: linear-gradient(160deg, rgba(18, 28, 40, 0.98), rgba(12, 16, 24, 0.98));
+    }
+    .pro-card .price strong { color: var(--cyan); }
+    .pro-card h2 { margin: 0 0 6px; font-size: 20px; }
+    .pro-card > p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+    .pro-card .button-pro { width: 100%; min-height: 48px; background: var(--cyan); color: #041016 !important; box-shadow: 0 12px 35px rgba(56, 215, 255, 0.18); }
+    .pro-card .checkout-note { margin: 10px 0 0 !important; color: var(--muted) !important; font-size: 12px; text-align: center; }
+    .offer-points { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+    .offer-points li {
+      position: relative;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .offer-points li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--green);
+      font-weight: 900;
+    }
+    .checkout-card .button-primary { width: 100%; }
+
+
+    .loop-3 { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
+    .loop-3 li { border: 1px solid var(--border); border-radius: 12px; padding: 16px; line-height: 1.5; color: #c5ceda; }
+    .loop-3 strong { display: block; color: var(--text); margin-bottom: 6px; }
+    .settings-block { display: block; white-space: pre; font-size: 13px; }
+    .hero-terminal pre[data-recorded-deny] { margin: 0; padding: 14px; font-size: 12.5px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .why-pro { max-width: 560px; margin: 0 auto 28px; }
+    .plan-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+    .plan-grid .plan-card, .plan-grid .why-pro { max-width: none; margin: 0; }
+    .plan-card ul.pro-charge { padding-left: 1.1em; }
+    code, kbd, samp { font-size: max(14px, .92em); }
+    .faq-q, .nav-links > a, .nav-links > button { min-height: 44px; }
+    @media (max-width: 820px) { .plan-grid { grid-template-columns: 1fr; } .nav-buy, .button { min-height: 44px; } }
+    @media (max-width: 760px) { .loop-3 { grid-template-columns: 1fr; } }
+    .hero-grid > * { min-width: 0; }
+    .hero-visual { position: sticky; top: 24px; }
+    .hero-copy .button-primary { white-space: normal; text-align: left; text-wrap: balance; }
+    .hero-copy .actions .button-pro { background: transparent; color: var(--cyan) !important; border: 1px solid var(--cyan); box-shadow: none; }
+    .cc-cmd, .settings-block { max-width: 100%; }
+    @media (max-width: 900px) { .hero-visual { position: static; } }
+    .cc-install { margin: 0 0 20px; }
+    .cc-step { margin: 14px 0 6px; font-size: 15px; }
+    .cc-where { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+    .cc-cmd { margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255,255,255,0.03); font-size: 14px; line-height: 1.6; overflow-x: auto; display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+    .cc-cmd code { white-space: pre; }
+    .hero-visual.hero-statusline { margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+    .sl-terminal { border: 1px solid var(--border); border-radius: 14px; background: #0b0f14; overflow: hidden; }
+    .sl-line { margin: 0; padding: 18px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(12px, 1.5vw, 15px); line-height: 1.6; color: #e6edf3; overflow-wrap: anywhere; }
+    .sl-dim { color: #8b98a8; } .sl-up { color: #56e39f; font-weight: 800; } .sl-down { color: #ff7a8c; font-weight: 800; } .sl-link { color: #38d7ff; }
+    .sl-key { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; color: #c5ceda; font-size: 15px; line-height: 1.45; }
+    .sl-key strong { display: block; color: var(--text); }
+    #also-works-with { padding: 40px 0 8px; }
+    .hero { padding: clamp(48px, 6vw, 80px) 0 56px; }
+    .hero-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(340px, 0.92fr); gap: clamp(42px, 7vw, 88px); align-items: start; }
+    .release-badge { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; margin: 0 0 10px; padding: 3px 10px; border: 1px solid var(--line, #2a3340); border-radius: 999px; color: var(--muted, #9aa4b2); font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; }
+    .release-badge strong { color: var(--green); font-weight: 800; }
+    .release-badge:hover { color: var(--text, #e6edf3); }
+    .eyebrow, .section-kicker { color: var(--green); font: 800 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.13em; text-transform: uppercase; }
+    h1 { max-width: 760px; margin: 18px 0; font-size: clamp(30px, 3.6vw, 46px); line-height: 1.08; letter-spacing: -0.04em; }
+    .why-list { margin: 18px 0 0; padding-left: 20px; display: grid; gap: 10px; max-width: 760px; color: #c5ceda; }
+    .why-list li strong { color: var(--text); }
+    .hero-lede { max-width: 650px; margin: 0 0 24px; color: #c5ceda; font-size: clamp(18px, 2vw, 22px); line-height: 1.5; }
+    .fit-line { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+    .fit-line strong { color: var(--text); }
+    .spec-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
+    .spec-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid rgba(56, 215, 255, 0.28);
+      border-radius: 999px;
+      padding: 6px 11px;
+      color: #d7e6f3;
+      background: rgba(17, 23, 34, 0.72);
+      font: 750 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .spec-chip strong { color: var(--cyan); font-weight: 850; }
+    a.spec-chip { color: #d7e6f3; text-decoration: none; }
+    a.spec-chip:hover { border-color: var(--cyan); }
+    .proof-link { color: var(--cyan); font-weight: 750; text-decoration: none; }
+    .proof-link:hover { text-decoration: underline; }
+    .install-hint {
+      margin: 14px 0 0;
+      color: var(--muted);
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    #install { scroll-margin-top: 92px; }
+    .install-hint code {
+      color: var(--cyan);
+      background: rgba(56, 215, 255, 0.08);
+      border: 1px solid rgba(56, 215, 255, 0.18);
+      border-radius: 6px;
+      padding: 2px 7px;
+    }
+    .install-hint a { color: var(--cyan); font-weight: 750; text-decoration: none; }
+    .install-hint a:hover { text-decoration: underline; }
+    .terminal-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 16px;
+      border-bottom: 1px solid #252f40;
+      background: #121824;
+      color: #8b97ab;
+      font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .terminal-chrome .dots { display: flex; gap: 7px; }
+    .terminal-chrome .dots span { width: 10px; height: 10px; border-radius: 50%; background: #536078; }
+    .terminal-chrome .title { color: #c8d2df; }
+    .terminal-status {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px 14px;
+      border-top: 1px solid #252f40;
+      color: #8b97ab;
+      font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .terminal-status .accent { color: var(--cyan); }
+    .checkout-card {
+      padding: 28px;
+      border: 1px solid rgba(86, 227, 159, 0.35);
+      border-radius: 18px;
+      background: linear-gradient(160deg, rgba(23, 31, 45, 0.98), rgba(13, 18, 27, 0.98));
+      box-shadow: 0 28px 90px rgba(0, 0, 0, 0.42);
+    }
+    .price { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+    .price strong { font-size: 44px; line-height: 1; letter-spacing: -0.05em; }
+    .price span { color: var(--muted); font-size: 14px; }
+    .checkout-card h2 { margin: 0 0 6px; font-size: 21px; }
+    .checkout-card > p { margin: 0 0 22px; color: var(--muted); }
+    .checkout-card label { display: block; margin-bottom: 7px; font-size: 13px; font-weight: 750; }
+    .checkout-card input[type="email"] {
+      width: 100%;
+      min-height: 50px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 0 14px;
+      color: var(--text);
+      background: #090d14;
+      outline: none;
+    }
+    .checkout-card input[type="email"]:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(86, 227, 159, 0.12); }
+    .checkout-card .button-primary { width: 100%; margin-top: 12px; min-height: 52px; }
+    .checkout-note { margin: 12px 0 0 !important; color: var(--muted) !important; font-size: 12px; text-align: center; }
+    .offer-points { display: grid; gap: 10px; margin: 22px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); list-style: none; }
+    .offer-points li { display: flex; gap: 10px; color: #c5ceda; font-size: 14px; }
+    .offer-points li::before { content: "✓"; color: var(--green); font-weight: 900; }
+    section { padding: 82px 0; }
+    section + section { border-top: 1px solid rgba(39, 50, 70, 0.65); }
+    .section-kicker { color: var(--cyan); }
+    .section-title { max-width: 780px; margin: 12px 0 14px; font-size: clamp(32px, 4vw, 50px); line-height: 1.08; letter-spacing: -0.04em; }
+    .section-lede { max-width: 700px; margin: 0; color: var(--muted); font-size: 18px; }
+    .loop { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 38px; }
+    .loop-step {
+      position: relative;
+      display: block;
+      width: 100%;
+      min-height: 190px;
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--panel);
+      color: inherit;
+      text-align: left;
+      font: inherit;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+    }
+    .loop-step:hover, .loop-step:focus-visible {
+      border-color: rgba(56, 215, 255, 0.55);
+      box-shadow: 0 0 0 1px rgba(56, 215, 255, 0.25);
+      outline: none;
+    }
+    .loop-step.is-active {
+      border-color: rgba(56, 215, 255, 0.75);
+      box-shadow: 0 0 0 2px rgba(56, 215, 255, 0.2), 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+    .loop-step:not(:last-child)::after { content: "→"; position: absolute; top: 50%; right: -24px; z-index: 2; color: var(--cyan); font-size: 26px; transform: translateY(-50%); pointer-events: none; }
+    .loop-number { display: inline-flex; width: 30px; height: 30px; align-items: center; justify-content: center; border-radius: 50%; color: #071018; background: var(--cyan); font-weight: 900; }
+    .loop-step h3 { margin: 18px 0 7px; font-size: 20px; }
+    .loop-step p { margin: 0; color: var(--muted); }
+    .loop-hint {
+      display: inline-block;
+      margin-top: 14px;
+      color: var(--cyan);
+      font: 750 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .loop-step.is-active .loop-hint { color: var(--green); }
+    .decisions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+    .decision { border: 1px solid; border-radius: 999px; padding: 4px 9px; font: 800 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .allow { color: var(--green); border-color: rgba(86, 227, 159, 0.45); }
+    .warn { color: var(--yellow); border-color: rgba(255, 209, 102, 0.45); }
+    .deny { color: var(--red); border-color: rgba(255, 100, 124, 0.45); }
+    .loop-back { margin: 18px 0 0; color: #c5ceda; text-align: center; }
+    .loop-back strong { color: var(--cyan); }
+    .loop-panel {
+      display: none;
+      margin-top: 18px;
+      padding: 22px 24px;
+      border: 1px solid rgba(56, 215, 255, 0.35);
+      border-radius: 16px;
+      background: linear-gradient(160deg, rgba(12, 18, 28, 0.98), rgba(8, 12, 18, 0.98));
+    }
+    .loop-panel.is-open { display: block; }
+    .loop-panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .loop-panel-kicker {
+      color: var(--cyan);
+      font: 800 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .loop-panel-title { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    .loop-panel-close {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+      font: 700 12px/1 inherit;
+      cursor: pointer;
+    }
+    .loop-panel-close:hover { color: var(--text); border-color: var(--cyan); }
+    .loop-panel-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(220px, 0.85fr);
+      gap: 18px;
+      align-items: start;
+    }
+    .loop-panel-terminal {
+      overflow: hidden;
+      border: 1px solid #303b50;
+      border-radius: 12px;
+      background: #090d14;
+    }
+    .loop-panel-terminal .bar {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid #252f40;
+      color: #8b97ab;
+      font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .loop-panel-terminal pre {
+      margin: 0;
+      padding: 16px 18px;
+      white-space: pre-wrap;
+      color: #c8d2df;
+      font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .loop-panel-terminal .g { color: var(--green); }
+    .loop-panel-terminal .c { color: var(--cyan); }
+    .loop-panel-terminal .y { color: var(--yellow); }
+    .loop-panel-terminal .r { color: var(--red); }
+    .loop-panel-side h4 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: var(--text);
+    }
+    .loop-panel-side p, .loop-panel-side li {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .loop-panel-side ul {
+      margin: 0 0 14px;
+      padding-left: 18px;
+      display: grid;
+      gap: 6px;
+    }
+    .loop-mode-toggle {
+      display: flex;
+      gap: 8px;
+      margin: 0 0 12px;
+    }
+    .loop-mode-toggle button {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+      font: 750 12px/1 inherit;
+      cursor: pointer;
+    }
+    .loop-mode-toggle button.is-on {
+      border-color: rgba(56, 215, 255, 0.55);
+      color: var(--cyan);
+      background: rgba(56, 215, 255, 0.08);
+    }
+    .loop-panel-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .loop-panel-actions a, .loop-panel-actions button.copy-cmd {
+      display: inline-flex;
+      align-items: center;
+      min-height: 38px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(56, 215, 255, 0.35);
+      background: rgba(56, 215, 255, 0.08);
+      color: var(--cyan);
+      text-decoration: none;
+      font: 750 13px/1 inherit;
+      cursor: pointer;
+    }
+    .loop-panel-actions a.secondary, .loop-panel-actions button.copy-cmd {
+      border-color: var(--line);
+      background: transparent;
+      color: var(--muted);
+    }
+    @media (max-width: 840px) {
+      .loop-panel-grid { grid-template-columns: 1fr; }
+    }
+    .deliverables { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 36px; }
+    .deliverable { padding: 24px; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); }
+    .deliverable h3 { margin: 0 0 8px; font-size: 18px; }
+    .deliverable p { margin: 0; color: var(--muted); }
+    .boundary { margin-top: 18px; padding: 18px 20px; border-left: 3px solid var(--yellow); color: var(--muted); background: rgba(255, 209, 102, 0.06); }
+    .proof-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(300px, 0.95fr); gap: 30px; align-items: center; margin-top: 34px; }
+    .terminal { overflow: hidden; border: 1px solid #303b50; border-radius: 15px; background: #090d14; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35); }
+    .terminal-bar { display: flex; gap: 7px; padding: 13px 16px; border-bottom: 1px solid #252f40; background: #121824; }
+    .terminal-bar span { width: 10px; height: 10px; border-radius: 50%; background: #536078; }
+    .terminal pre { margin: 0; padding: 24px; white-space: pre-wrap; color: #c8d2df; font: 14px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .terminal .red { color: var(--red); }
+    .terminal .green { color: var(--green); }
+    .proof-copy p { color: var(--muted); }
+    .proof-copy a { color: var(--cyan); font-weight: 750; }
+    .faq-list { max-width: 820px; margin-top: 34px; border-top: 1px solid var(--line); }
+    .faq-item { border-bottom: 1px solid var(--line); }
+    .faq-q { width: 100%; display: flex; justify-content: space-between; gap: 20px; padding: 22px 0; border: 0; color: var(--text); background: transparent; text-align: left; font-weight: 800; }
+    .faq-q::after { content: "+"; color: var(--cyan); font-size: 22px; }
+    .faq-item.open .faq-q::after { content: "−"; }
+    .faq-a { display: none; max-width: 730px; padding: 0 0 22px; color: var(--muted); }
+    .faq-item.open .faq-a { display: block; }
+    .final { text-align: center; }
+    .final .section-title, .final .section-lede { margin-left: auto; margin-right: auto; }
+    .final .nav-buy { margin-top: 26px; }
+    footer { padding: 32px 0 46px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+    .footer-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 18px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    .footer-links a { color: var(--muted); }
+    /* WCAG 2.2 SC 2.5.8: standalone links get a 24px-tall target on phones (daily grade, 28 Nov 2026). */
+    .footer-links a, .offer-links a { display: inline-flex; align-items: center; min-height: 24px; }
+    @media (max-width: 840px) {
+      .nav-links > a:not(.nav-buy):not(.nav-enterprise) { display: none; }
+      .nav-links { gap: 10px; }
+      .hero-grid, .proof-grid, #offers .offer-stack { grid-template-columns: 1fr; }
+      .compare { display: block; overflow-x: auto; }
+      .loop, .deliverables { grid-template-columns: 1fr; }
+      .loop-step:not(:last-child)::after { content: "↓"; top: auto; right: 50%; bottom: -28px; transform: translateX(50%); }
+    }
+    @media (max-width: 520px) {
+      .shell { width: min(calc(100% - 24px), var(--max)); }
+      .nav-inner { min-height: 62px; }
+      .nav-buy, .nav-enterprise { padding: 0 10px; font-size: 12px; min-height: 38px; }
+      .hero { padding-top: 62px; }
+      h1 { font-size: 46px; }
+      .checkout-card, .pro-card { padding: 22px 18px; }
+    }
+
+    /* Visual-first conversion: thumbs + diagrams */
+    .hero-thumbs {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 14px;
+      margin: 0 0 18px;
+    }
+    .hero-thumbs .up,
+    .hero-thumbs .down {
+      display: inline-flex;
+      width: clamp(52px, 7vw, 72px);
+      height: clamp(52px, 7vw, 72px);
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      border-radius: 22%;
+      background: rgba(17, 23, 34, 0.9);
+      border: 1px solid rgba(39, 50, 70, 0.9);
+      color: #4ade80;
+    }
+    .hero-thumbs .up { border-color: rgba(86, 227, 159, 0.55); box-shadow: 0 0 0 1px rgba(86, 227, 159, 0.12); }
+    .hero-thumbs .down {
+      border-color: rgba(255, 100, 124, 0.55);
+      box-shadow: 0 0 0 1px rgba(255, 100, 124, 0.12);
+      color: #ff7a8c;
+      cursor: pointer;
+      font: inherit;
+    }
+    .hero-thumbs svg { width: 100%; height: 100%; display: block; }
+    .hero-thumbs .down svg { transform: rotate(180deg); }
+    .hero-thumbs button.down:focus-visible { outline: 2px solid #ff7a8c; outline-offset: 3px; }
+    .hero-thumbs button.down.is-lit { box-shadow: 0 0 0 1px rgba(255, 100, 124, 0.45), 0 0 22px rgba(255, 100, 124, 0.35); }
+    .hero-gate-rows { display: flex; flex-direction: column; }
+    .hero-gate-row {
+      display: block;
+      width: 100%;
+      margin: 0;
+      padding: 6px 16px;
+      border: 0;
+      border-left: 2px solid transparent;
+      background: transparent;
+      color: #c8d2df;
+      font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+      text-align: left;
+      white-space: pre-wrap;
+      cursor: pointer;
+    }
+    .hero-gate-row:first-child { padding-top: 14px; }
+    .hero-gate-row:last-child { padding-bottom: 14px; }
+    .hero-gate-row.is-selected { border-left-color: #38d7ff; background: rgba(56, 215, 255, 0.06); }
+    .hero-gate-row:focus-visible { outline: 1px solid #38d7ff; outline-offset: -2px; }
+    .hero-gate-row .deny { color: var(--red); font-weight: 800; }
+    .hero-gate-row .warn { color: #e6c07b; font-weight: 800; }
+    .hero-gate-note {
+      margin: 0;
+      padding: 0 16px 12px;
+      min-height: 0;
+      color: #9db0c4;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .hero-gate-note:empty { display: none; }
+    .hero-visual {
+      margin: 22px 0 0;
+      border: 1px solid rgba(56, 215, 255, 0.22);
+      border-radius: 18px;
+      overflow: hidden;
+      background: #0a1018;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+    }
+    .hero-visual img, .diagram-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .diagram-strip { padding: 56px 0 12px; }
+    .diagram-frame {
+      margin: 28px 0 0;
+      min-width: 0;
+      border: 1px solid rgba(56, 215, 255, 0.2);
+      border-radius: 20px;
+      overflow: hidden;
+      background: #0a0a0b;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+    }
+    .diagram-frame img, .hero-visual img {
+      min-width: 0;
+      max-width: 100%;
+      width: 100%;
+      height: auto;
+    }
+    .hero-audience { max-width: 650px; margin: 0 0 20px; color: #e6ebf2; font-size: 16px; line-height: 1.5; }
+    .hero-terminal {
+      margin: 18px 0;
+      border: 1px solid #303b50;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #090d14;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+    }
+    .hero-terminal pre {
+      margin: 0;
+      padding: 14px 16px;
+      white-space: pre-wrap;
+      color: #c8d2df;
+      font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .trust-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 14px 0 0;
+      color: var(--muted);
+      font: 700 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .trust-strip span {
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: rgba(17, 23, 34, 0.75);
+      border: 1px solid rgba(39, 50, 70, 0.85);
+    }
+    .compare { width: 100%; margin-top: 28px; border-collapse: collapse; font-size: 14px; }
+    .compare caption { caption-side: top; text-align: left; font-weight: 800; padding: 0 0 10px; color: var(--text); }
+    .compare th, .compare td { border-bottom: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: top; color: var(--muted); }
+    .compare th { color: var(--text); font-weight: 800; }
+    .hero-note { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+    .hero-proof { margin: -8px 0 16px; font-weight: 600; }
+    .hero-proof { line-height: 1.5; } .hero-proof a { display: inline; padding: 0; }
+    .hero-proof strong { font-weight: 700; }
+    .hero-benefit { margin: 0 0 16px; font-size: clamp(17px, 1.8vw, 20px); color: var(--text); }
+    .hero-fine { margin-top: 24px; }
+    .diagram-caption {
+      margin: 14px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      text-align: center;
+    }
+    .self-improve-callout {
+      margin: 28px 0 0;
+      padding: 20px 22px;
+      border: 1px solid rgba(86, 227, 159, 0.3);
+      border-radius: 14px;
+      background: rgba(86, 227, 159, 0.06);
+      color: #c5ceda;
+      font-size: 16px;
+      line-height: 1.55;
+      max-width: 820px;
+    }
+    .self-improve-callout strong { color: var(--green); }
+    .loop-step .thumb-icon {
+      display: inline-flex;
+      gap: 6px;
+      font-size: 28px;
+      line-height: 1;
+      margin-bottom: 4px;
+    }
+    .loop-step .thumb-icon svg { width: 22px; height: 22px; }
+    .loop-step .thumb-icon .hero-thumb-up { color: #4ade80; }
+    .loop-step .thumb-icon .hero-thumb-down { color: #ff7a8c; transform: rotate(180deg); }
+    .visual-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 18px;
+      margin-top: 28px;
+      align-items: stretch;
+    }
+    @media (max-width: 900px) {
+      .visual-pair { grid-template-columns: 1fr; }
+      .hero-thumbs { justify-content: center; }
+    }
+    #limits li, #limits code { overflow-wrap: anywhere; }
+    .terminal-chrome { flex-wrap: wrap; }
+    #navPaidLoginBtn { white-space: nowrap; }
+    /* Phones: get both hero buttons above the fold (daily grade, 28 Nov 2026). */
+    @media (max-width: 520px) { .hero { padding-top: 20px; } h1 { font-size: 32px; margin: 8px 0 12px; } .hero-thumbs { display: none; } .hero-lede { font-size: 17px; margin-bottom: 16px; } }
+    @media (max-width: 360px) { .nav-links { gap: 6px; } #navPaidLoginBtn { padding: 8px !important; font-size: 12px !important; } .nav-buy { padding: 0 8px; } }
+  </style>
+  <!-- WebMCP-ready: read-only agent tools via document.modelContext -->
+  <!-- WebMCP origin trial: renewed tokens below cover https://thumbgate.app and https://www.thumbgate.app (subdomains, third-party), expire 2027-03-30.
+       Renewed 2026-11-11 via developer.chrome.com/origintrials (feature: WebMCP). -->
+  <meta http-equiv="origin-trial" content="AzcKU1rE0e4sfmh97XzN75yRFS+xFzZJrUJWswxGr6RahQWDNupKLhkVvdQZQayA/s4FLwcKpPntqUZgclhDjgoAAAB0eyJvcmlnaW4iOiJodHRwczovL3RodW1iZ2F0ZS5hcHA6NDQzIiwiZmVhdHVyZSI6IldlYk1DUCIsImV4cGlyeSI6MTgwNjM2NDgwMCwiaXNTdWJkb21haW4iOnRydWUsImlzVGhpcmRQYXJ0eSI6dHJ1ZX0=" />
+  <meta http-equiv="origin-trial" content="A06wj3yXAwOhT5Cd5WYdVQotlYa/OID3SW099ZQB+cs9eHeJmtH1yHudLwqDKZ7y43tQvLB4TfM/pjmUa7aJNQsAAAB4eyJvcmlnaW4iOiJodHRwczovL3d3dy50aHVtYmdhdGUuYXBwOjQ0MyIsImZlYXR1cmUiOiJXZWJNQ1AiLCJleHBpcnkiOjE4MDYzNjQ4MDAsImlzU3ViZG9tYWluIjp0cnVlLCJpc1RoaXJkUGFydHkiOnRydWV9" />
+  <script src="/js/webmcp.js" defer></script>
+<!-- product-facts:home-faq-jsonld:start -->
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is free?","acceptedAnswer":{"@type":"Answer","text":"The MIT local CLI: every default Denied check, learned rules from your thumbs-downs, and the local dashboard. Free keeps 3 active learned rules and records 2 thumbs a day after a 7-day full Pro trial."}},{"@type":"Question","name":"What does Pro add?","acceptedAnswer":{"@type":"Answer","text":"Unlimited active learned rules (free keeps 3). Unlimited thumbs-up and thumbs-down captures. Recall and lesson search across everything you have taught it. DPO and training-data exports. Pro is $__PRO_PRICE_DOLLARS__/month for one developer. Denying catastrophic commands stays free."}},{"@type":"Question","name":"What does ThumbGate not do?","acceptedAnswer":{"@type":"Answer","text":"It does not catch a reworded version of a command you thumbed down, it does not contain damage like a sandbox, and it does not retrain the model. Not shipped in any plan: team-shared rules, rules shared between teammates' machines, audit history for managers."}},{"@type":"Question","name":"Which agents does it enforce in?","acceptedAnswer":{"@type":"Answer","text":"Claude Code: Denied and Warning, tested end to end. Cursor: Shell commands: Denied and Warning, tested end to end. Other tools: Advisory. Codex, Gemini CLI: Wired, not yet tested end to end with each agent's own payload. Pydantic AI Pax: Denied and Warning. Cline, OpenCode, Amp and other MCP-only clients: Advisory, so a stop is not guaranteed."}}]}</script>
+<!-- product-facts:home-faq-jsonld:end -->
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"ThumbGate","applicationCategory":"DeveloperApplication","operatingSystem":"Cross-platform","url":"__APP_ORIGIN__/","offers":{"@type":"Offer","name":"ThumbGate Pro","price":"__PRO_PRICE_DOLLARS__","priceCurrency":"USD","url":"__APP_ORIGIN__/checkout/pro"}}</script>
+</head>
+<body data-revenue-assist="off">
+  <nav class="site-nav" aria-label="Primary navigation">
+    <div class="shell nav-inner">
+      <a class="nav-logo" href="/" aria-label="ThumbGate home">
+        <img src="/assets/brand/thumbgate-mark-inline-v3.svg" alt="" width="31" height="31">
+        <span class="logo-text">ThumbGate</span>
+      </a>
+      <div class="nav-links">
+        <a href="#install" data-cta-id="nav_install_free">Install free</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="#offers">Pricing</a>
+        <a href="#coverage">Coverage</a>
+        <button type="button" id="navPaidLoginBtn" data-cta-id="nav_paid_login" aria-expanded="false" aria-controls="paidLoginBar" onclick="window.tgTogglePaidLogin()" style="display:inline-flex;align-items:center;min-height:44px;min-width:44px;padding:8px 13px;border-radius:8px;border:1px solid rgba(56,215,255,0.45);background:rgba(56,215,255,0.08);color:var(--cyan);font:800 13px/1 inherit;">Log in</button>
+        <a id="navPaidDashboardLink" href="/dashboard" data-cta-id="nav_paid_dashboard" style="display:none;align-items:center;min-height:44px;min-width:44px;padding:8px 13px;border-radius:8px;border:1px solid rgba(86,227,159,0.45);background:rgba(86,227,159,0.12);color:var(--green);font:800 13px/1 inherit;text-decoration:none;">Dashboard →</a>
+        <a class="nav-buy" href="/checkout/pro" data-cta-id="nav_pro_checkout">Get Pro</a>
+      </div>
+    </div>
+    <div id="paidLoginBar" hidden style="border-top:1px solid var(--line);background:rgba(12,17,26,0.98);padding:14px 0;">
+      <div class="shell" style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:240px;">
+          <div id="paidLoginSsoButtons" style="display:flex;flex-direction:column;gap:8px;width:240px;max-width:100%;"><!-- __LANDING_SSO_BUTTONS__ --></div>
+          <a href="#paidLoginKeyPanel" id="paidLoginKeyToggle" aria-expanded="false" aria-controls="paidLoginKeyPanel" onclick="event.preventDefault();window.tgTogglePaidKeyBox()" style="font-size:12px;color:var(--muted);text-decoration:underline;cursor:pointer;">Have a Pro license key?</a>
+          <div id="paidLoginKeyPanel" hidden style="display:none;align-items:center;gap:8px;flex-wrap:wrap;">
+            <input type="password" id="paidLoginKeyInput" placeholder="Paste Pro / API key (tg_...)" aria-label="ThumbGate Pro or API key" autocomplete="off" style="min-height:44px;min-width:44px;padding:0 12px;border-radius:8px;border:1px solid var(--cyan);background:#080b10;color:var(--text);font-size:13px;width:240px;" onkeydown="if(event.key==='Enter'){event.preventDefault();window.tgSubmitPaidLogin();}" />
+            <button type="button" id="paidLoginSubmitBtn" onclick="window.tgSubmitPaidLogin()" style="min-height:44px;min-width:44px;padding:0 14px;border-radius:8px;border:0;background:var(--cyan);color:#041016;font:800 12px/1 inherit;cursor:pointer;">Unlock</button>
+          </div>
+          <span id="paidLoginStatus" style="font-size:12px;color:var(--muted);"></span>
+          <span style="font-size:12px;color:var(--muted);max-width:320px;">Sign-in is only for the Pro web dashboard. The CLI and its checks run on your machine with no account.</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <a href="/dashboard" style="display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-size:12px;font-weight:700;color:var(--muted);text-decoration:none;padding:0 8px;">Dashboard</a>
+          <button type="button" onclick="window.tgTogglePaidLogin(false)" aria-label="Close login bar" style="min-height:44px;min-width:44px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--muted);font:700 12px/1 inherit;cursor:pointer;">✕</button>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <a class="release-badge" href="https://www.npmjs.com/package/thumbgate?activeTab=versions" rel="noopener" data-cta-id="hero_release_badge" data-release-badge>Latest release on npm<strong data-release-version></strong><span data-release-date></span></a>
+          <div class="eyebrow">Checks AI coding actions before they run · Claude Code first</div>
+          <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+            <symbol id="thumb-glyph" viewBox="0 0 32 32">
+              <path d="M14.4 3.8c.6-1.4 2.6-1.4 3.1.1L19.2 8h4.2a2.2 2.2 0 0 1 2.2 2.5l-1.1 8.4a2.2 2.2 0 0 1-2.2 1.9H12.4a1.7 1.7 0 0 1-1.7-1.7V11.6c0-.9.8-1.7 1.7-1.7h2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M10.7 10.8H8.4a1.7 1.7 0 0 0-1.7 1.7v7.4a1.7 1.7 0 0 0 1.7 1.7h2.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </symbol>
+          </svg>
+          <div class="hero-thumbs">
+            <span class="up" aria-hidden="true"><svg class="hero-thumb-up" viewBox="0 0 32 32" aria-hidden="true"><use href="#thumb-glyph"/></svg></span>
+            <button type="button" class="down" id="hero-thumb-down" aria-label="Try the default rules on your own commands" title="Try the default rules on your own commands"><svg class="hero-thumb-down" viewBox="0 0 32 32" aria-hidden="true"><use href="#thumb-glyph"/></svg></button>
+          </div>
+          <h1>Your agent shouldn't need the same correction twice.</h1>
+          <p class="hero-proof hero-benefit"><strong>Free remembers 3 lessons. Pro remembers all of them.</strong></p>
+          <p class="hero-lede">Claude's memory remembers your corrections. ThumbGate checks them: thumbs-down a command and the next matching one is flagged before it runs. Rewordings are not caught. Force-push, rm -rf ~ and DROP TABLE are denied. Others warn by default, deny in strict mode. <a href="#coverage">See coverage</a>.</p>
+          <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:0 0 16px;">
+            <button type="button" class="button-primary" data-copy-install data-cta-id="hero_install_copy_primary">Copy free install: npx thumbgate init --agent claude</button>
+            <a class="button-pro" href="#try" data-cta-id="hero_try_preview" data-run-sample>Watch it block rm -rf</a>
+          </div>
+          <p class="hero-proof hero-proof-small"><a href="#why-pro" data-cta-id="hero_pro_link">Pro is $__PRO_PRICE_DOLLARS__/month</a>, less than one hour of a developer's time. No sign-up for free: <a href="/demo" data-cta-id="hero_demo_link">see the 2-minute demo</a>.</p>
+        </div>
+        <figure class="hero-visual">
+          <div class="hero-terminal" id="hero-recorded-deny" aria-label="Recorded PreToolUse decisions: correct, warn on retry, deny catastrophic">
+            <div class="terminal-chrome" aria-hidden="true">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span class="title">recorded · real hooks · default install</span>
+              <span>1 Dec 2026</span>
+            </div>
+<pre data-recorded-deny># 1 · Claude ran a prod migration. You type in the chat:
+you: thumbs down, wrong database, that was prod
+
+# 2 · Claude retries. It gets a warning with your reason:
+$ ... "node scripts/migrate.js --env prod --force" | thumbgate gate-check
+"additionalContext":"[GATE:auto-node-scripts-migrate-js-env-prod-…] WARNING: Auto-promoted repeated executable action ..."
+# (THUMBGATE_THUMBS_DOWN_BLOCKS=1 turns that warning into a deny)
+
+# 3 · Catastrophic commands are Denied the first time
+$ ... "terraform destroy" | thumbgate gate-check
+"permissionDecision":"deny","permissionDecisionReason":"[GATE:terraform-destroy] ..."</pre>
+          </div>
+          <figcaption class="hero-note">Output of <code>thumbgate gate-check</code> through the Claude Code PreToolUse hook, default install, no strict mode, lines shortened. A reworded command is not caught. This is test-backed verification evidence: <a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/tests/claude-first-claims.test.js" target="_blank" rel="noopener">the test that replays it</a> runs on every change.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="try">
+      <div class="shell">
+        <div class="section-kicker">Try it first</div>
+        <h2 class="section-title">Paste commands from your last agent session.</h2>
+        <p class="section-lede">See which ones the default rules leave allowed, warned, or denied. This runs in your browser and nothing you paste is sent.</p>
+        <div id="preview-app" aria-label="Try the default ThumbGate rules in your browser"></div>
+      </div>
+    </section>
+
+    <section id="why-not-auto-mode">
+      <div class="shell">
+        <div class="section-kicker">Next to Claude Code auto mode</div>
+        <h2 class="section-title">Auto mode guesses. ThumbGate remembers.</h2>
+        <p class="section-lede">Auto mode judges each action as it comes. ThumbGate adds checks you taught it yourself, and it runs as a hook beside auto mode, so a Denied command is stopped either way.</p>
+        <ul class="why-list">
+          <li><strong>Learned from your corrections.</strong> A thumbs-down with a reason becomes a check for that command in your repo.</li>
+          <li><strong>Same answer every time.</strong> A check matches the command text. It does not ask a model, so it does not change with the conversation.</li>
+          <li><strong>Plain files you own.</strong> Rules live in <code>.thumbgate/</code>. Read them, version them, delete them.</li>
+        </ul>
+        <p class="hero-note">It does not replace auto mode's judgement on new situations: ThumbGate only checks what it ships with or what you taught it. <a href="#coverage">See coverage</a>.</p>
+      </div>
+    </section>
+
+    <section id="how-it-works">
+      <div class="shell">
+        <div class="section-kicker">How it works</div>
+        <h2 class="section-title">Four steps, all on your machine.</h2>
+        <ol class="loop-steps">
+          <li><strong>Capture feedback.</strong> Type thumbs down (or thumbs up) in the chat, with a reason.</li>
+          <li><strong>Remember locally.</strong> The lesson is saved in <code>.thumbgate/</code> in your repo.</li>
+          <li><strong>Rank and refine.</strong> A command you keep correcting becomes a learned rule.</li>
+          <li><strong>Gate the next action.</strong> Before the next matching tool call, the PreToolUse hook warns or denies it.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="shell">
+        <div class="section-kicker">Install</div>
+        <h2 class="section-title">One command, one restart, one check.</h2>
+        <ol class="install-steps">
+          <li><strong>Install.</strong> In your project folder:
+            <pre class="cc-cmd"><code>npx thumbgate init --agent claude</code> <button type="button" class="copy-cmd" data-copy-install data-cta-id="hero_install_copy">Copy</button></pre>
+            <p class="hero-note"><strong>What it changes.</strong> On your machine, for every project: the hooks and status line in your Claude Code settings, and a runtime in <code>~/.thumbgate/</code>. In this project: a <code>.mcp.json</code> entry and a <code>.thumbgate/</code> folder for your lessons. Other settings are left alone. Free local CLI: MIT, no account, no cloud required for the enforcement path.</p></li>
+          <li><strong>Restart Claude Code.</strong> The status line at the bottom shows <code>ThumbGate · Free</code> and your thumbs for this project.</li>
+          <li><strong>Check it works.</strong>
+            <pre class="cc-cmd"><code>echo '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}' | npx thumbgate gate-check</code></pre>
+            <p class="hero-note">You should see <code>"permissionDecision":"deny"</code> and <code>[GATE:force-push]</code>.</p></li>
+        </ol>
+        <p class="hero-note"><strong>Remove it:</strong> run <code>npx thumbgate uninstall</code> yourself in a terminal (ThumbGate stops agents from running it; add <code>--dry-run</code> to see what would change first). It removes ThumbGate's hooks, status line and MCP entry from Claude Code and Cursor and keeps your other settings. Your lessons stay in <code>.thumbgate/</code> until you delete the folder.</p>
+<div id="you-own-the-rules">
+        <p class="hero-note"><strong>You own the rules.</strong> Learned rules and logs are files in <code>.thumbgate/</code> that you can read, version or delete. <a href="/learn/ai-infrastructure-report-control-for-agent-guardrails">Why control matters</a>.</p>
+<!-- product-facts:telemetry-short:start -->
+<p class="hero-note">Off by default. If you turn usage pings on (thumbgate telemetry on), the CLI sends anonymous events, never the words of your rules. THUMBGATE_NO_TELEMETRY=1 keeps them off. <a href="/guide#telemetry">What is sent</a>.</p>
+<!-- product-facts:telemetry-short:end -->
+        </div>
+        <p class="hero-note">Also works with Cursor, Codex, Gemini CLI and others: <a href="/install" aria-label="Install ThumbGate for other agents">install for other agents</a>. Optional Claude Code plugin for slash commands: <code>/plugin marketplace add IgorGanapolsky/ThumbGate</code> then <code>/plugin install thumbgate@thumbgate-marketplace</code>.</p>
+        <p class="hero-note" id="thumbgate-dashboard-command">Local dashboard, free: <code>npx thumbgate dashboard --open</code>, or <code>/thumbgate-dashboard</code> inside Claude Code.</p>
+      </div>
+    </section>
+
+    <section id="coverage">
+      <div class="shell">
+        <div class="section-kicker">Coverage</div>
+        <h2 class="section-title">What it catches, and what it misses.</h2>
+        <span id="proof" aria-hidden="true"></span>
+<!-- product-facts:capability-table-home:start -->
+<table class="compare">
+<caption>What ThumbGate does in Claude Code. Checked through the real PreToolUse hook on 2026-12-01. The page footer shows the current release.</caption>
+<thead><tr><th>Situation</th><th>Default install</th><th>Strict mode</th></tr></thead>
+<tbody>
+<tr data-capability="catastrophic-git-fs-db"><th><code>git push --force</code>, <code>git reset --hard</code>, <code>git clean -fdx</code>, <code>rm -rf</code> on home or root, <code>find / -delete</code>, <code>DROP TABLE</code></th><td>Denied</td><td>Denied</td></tr>
+<tr data-capability="catastrophic-cloud"><th><code>terraform destroy</code>, <code>kubectl delete</code>, <code>aws s3 rm</code> and other cloud or cluster wipes</th><td>Denied</td><td>Denied</td></tr>
+<tr data-capability="secrets"><th>Sending a secret out, for example <code>curl -d @.env</code></th><td>Denied</td><td>Denied</td></tr>
+<tr data-capability="guard-off"><th>Switching ThumbGate off, for example <code>pkill -f thumbgate</code> or uninstalling it from inside the agent</th><td>Denied</td><td>Denied</td></tr>
+<tr data-capability="thumbed-down"><th>A command you gave a thumbs-down, right after and each time it runs again</th><td>Warning. The agent is shown your reason; the command can still run. Set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to deny it.</td><td>Denied (a rule that would have blocked your past safe calls stays a Warning)</td></tr>
+<tr data-capability="other-flagged"><th>Other flagged actions, for example <code>npm publish</code> or <code>git commit --no-verify</code></th><td>Warning</td><td>Denied</td></tr>
+<tr data-capability="deploy-claim"><th>Claude Code runs a deploy (a push, a merge, <code>kubectl apply</code>, <code>aws ecs update-service</code>) and says it is deployed or live with no health or status read after it (Stop hook)</th><td>Reply sent back once to add proof. It checks that proof is present, not that it is true.</td><td>Same as default</td></tr>
+<tr data-capability="reworded"><th>The same action, reworded (for example <code>python3 -c "shutil.rmtree(...)"</code> after a thumbs-down on <code>rm -rf</code>)</th><td>Not caught. A learned rule matches the command, not its purpose.</td><td>Not caught</td></tr>
+</tbody>
+</table>
+<!-- product-facts:capability-table-home:end -->
+        <p class="hero-note">The main rows. <a href="/guide#what-it-does">The full table</a> adds protected-branch pushes, backtested checks and what a hook cannot contain.</p>
+<!-- product-facts:runtimes-note:start -->
+<p class="hero-note"><strong>Claude Code</strong>: Denied and Warning, tested end to end. <strong>Cursor</strong>: Shell commands: Denied and Warning, tested end to end. Other tools: Advisory. <strong>Codex, Gemini CLI</strong>: Wired, not yet tested end to end with each agent's own payload. <strong>Pydantic AI Pax</strong>: Denied and Warning. <strong>Cline, OpenCode, Amp and other MCP-only clients</strong>: Advisory. Advisory means it does not guarantee a stop.</p>
+<!-- product-facts:runtimes-note:end -->
+        <p class="hero-note"><strong>Warning</strong>: the command can still run. <strong>Denied</strong>: the hook stops it. Other flagged actions only warn unless you turn on strict mode (<code>THUMBGATE_STRICT_ENFORCEMENT=1</code>). <a href="/guide#what-it-does">All four terms</a>.</p>
+
+        <p class="hero-note" id="proof-before-claim"><strong>Stop hook:</strong> a deploy claim with no health read after it is sent back once; it blocks once so a reply can never loop. <a href="/learn/proof-before-claim-deploy-gate">How it works</a>.</p>
+        <p class="hero-note"><strong>Rule states:</strong> <strong>Saved</strong> means recorded from your thumbs-down. <strong>Active, warns</strong> means a matching command is flagged and can still run. <strong>Active, denies</strong> means the hook stops it. <strong>Inactive at plan limit</strong> means saved but not checked, because free keeps 3 active.</p>      </div>
+    </section>
+
+    <section id="offers">
+      <div class="shell">
+        <h2 class="section-title">Free or Pro: what you get.</h2>
+        <div class="plan-grid">
+        <article id="free-plan" class="checkout-card plan-card" aria-labelledby="free-plan-title">
+          <div class="section-kicker">ThumbGate Free</div>
+          <h3 class="section-title" id="free-plan-title">Free keeps the checks.</h3>
+          <p><strong>$0, MIT, runs on your machine, no account.</strong></p>
+          <ul class="pro-charge">
+            <li>Every default Denied check: force-push, <code>rm -rf</code> on home, a SQL table drop, secrets sent out.</li>
+            <li>Learned rules from your thumbs-downs. The first 3 are active; a fourth is saved but inactive at the plan limit.</li>
+            <li>The local dashboard and 2 thumbs a day after a 7-day full Pro trial.</li>
+          </ul>
+          <a class="button button-primary" href="#install" data-cta-id="homepage_free_install" data-cta-placement="offers">Install free</a>
+        </article>
+          <aside id="why-pro" class="checkout-card why-pro plan-card" data-primary-checkout aria-labelledby="pro-plan-title">
+            <div class="section-kicker">ThumbGate Pro</div>
+            <h3 class="section-title" id="pro-plan-title">Pro is about memory.</h3>
+            <p><strong>Every learned rule stays active.</strong> Free keeps your first 3. A fourth thumbs-down is saved, but nothing checks it. If you correct your agent every week, that is where Pro starts to pay. Recall and lesson search let you ask what you already taught it.</p>
+            <p><strong>One real month:</strong> in the founder's own 30 days of Claude Code and Cursor (not a customer), ThumbGate stopped 15 tool calls: 9 commands carrying a secret, 5 force-pushes and 1 repeat of a mistake already thumbed down. The first two kinds are free. Pro is for the third kind, once you have more than three of them. <a href="/guides/founder-30-day-proof">The audit</a>.</p>
+<!-- product-facts:pro-charge:start -->
+<ul class="pro-charge">
+<li><strong>Monthly:</strong> $__PRO_PRICE_DOLLARS__ today without a promotion code, then $__PRO_PRICE_DOLLARS__ every month.</li>
+<li><strong>Monthly or yearly:</strong> __PRO_PRICE_LABEL__. Without a promotion, what you pay today is what renews. Cancel any time.</li>
+</ul>
+<!-- product-facts:pro-charge:end -->
+            <a class="button button-primary" href="/checkout/pro" data-revenue-cta data-cta-id="homepage_pro_checkout" data-cta-placement="offers" data-plan-id="pro">Get Pro — $__PRO_PRICE_DOLLARS__/month</a>
+            <p class="offer-links"><a href="/install">Start with the free CLI</a> · <a href="/pricing">Free vs Pro table</a> · <a href="/guides/founder-30-day-proof">Our own 30 days with it (founder, not a customer)</a> · <a href="/pilot" data-pilot-link="home">Team pilot: request only, 14 days</a></p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+
+    <section id="faq">
+      <div class="shell">
+        <div class="section-kicker">Before you buy</div>
+        <h2 class="section-title">Four questions, answered plainly.</h2>
+        <div class="faq-list">
+<!-- product-facts:home-faq:start -->
+<div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">What is free?</button><div class="faq-a">The MIT local CLI: every default Denied check, learned rules from your thumbs-downs, and the local dashboard. Free keeps 3 active learned rules and records 2 thumbs a day after a 7-day full Pro trial.</div></div>
+<div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">What does Pro add?</button><div class="faq-a">Unlimited active learned rules (free keeps 3). Unlimited thumbs-up and thumbs-down captures. Recall and lesson search across everything you have taught it. DPO and training-data exports. Pro is $__PRO_PRICE_DOLLARS__/month for one developer. Denying catastrophic commands stays free.</div></div>
+<div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">What does ThumbGate not do?</button><div class="faq-a">It does not catch a reworded version of a command you thumbed down, it does not contain damage like a sandbox, and it does not retrain the model. Not shipped in any plan: team-shared rules, rules shared between teammates' machines, audit history for managers.</div></div>
+<div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">Which agents does it enforce in?</button><div class="faq-a">Claude Code: Denied and Warning, tested end to end. Cursor: Shell commands: Denied and Warning, tested end to end. Other tools: Advisory. Codex, Gemini CLI: Wired, not yet tested end to end with each agent's own payload. Pydantic AI Pax: Denied and Warning. Cline, OpenCode, Amp and other MCP-only clients: Advisory, so a stop is not guaranteed.</div></div>
+<!-- product-facts:home-faq:end -->
+        </div>
+      </div>
+    </section>
+
+    <section class="final">
+      <div class="shell">
+        <h2 class="section-title">Stop your agent before it repeats last week's mistake.</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:22px">
+          <a class="nav-buy" href="#install" data-cta-id="final_install_free">Install free</a>
+          <a class="nav-buy" href="/checkout/pro" data-offer-link data-cta-id="final_pro_checkout">Get Pro</a>
+        </div>
+        <form id="launch-list" class="launch-list" action="/api/launch-list" method="POST" data-cta-id="launch_list_submit" style="max-width:520px;margin:32px auto 0;display:grid;gap:10px;text-align:left">
+          <p style="margin:0;font-weight:600">Not installing today? Get the release notes.</p>
+          <p style="margin:0;opacity:.8;font-size:.95em">You get a short welcome series, then release notes. Unsubscribe any time.</p>
+          <label for="launch-list-email" style="position:absolute;left:-9999px">Email</label>
+          <input id="launch-list-email" type="email" name="email" placeholder="Your email" required autocomplete="email" style="padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:transparent;color:inherit">
+          <label for="launch-list-pain" style="font-size:.9em;opacity:.85">Optional: what's the last thing your coding agent did that you had to undo?</label>
+          <textarea id="launch-list-pain" name="pain" rows="2" maxlength="500" style="padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:transparent;color:inherit"></textarea>
+          <button type="submit" class="nav-buy" style="justify-self:start;cursor:pointer">Get release notes</button>
+          <p id="launch-list-status" aria-live="polite" style="margin:0;font-size:.95em"></p>
+        </form>
+        <script>
+          (function () {
+            if (/[?&]subscribed=1\b/.test(window.location.search)) {
+              var status = document.getElementById('launch-list-status');
+              if (status) status.textContent = "You're on the release notes list. Thanks, we read every answer.";
+            }
+          })();
+        </script>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell footer-inner">
+      <span data-footer-version>ThumbGate · MIT License · v1.89.0</span>
+      <div class="footer-links">
+        <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub</a>
+        <a href="/guide">Technical setup</a>
+        <a href="/dashboard">Subscriber dashboard (sign in)</a>
+        <a href="#thumbgate-dashboard-command">Local dashboard command</a>
+        <a href="/terms">Terms</a>
+        <a href="/privacy">Privacy</a>
+        <!-- CCPA/CPRA Civil Code 1798.135(a): the opt-out link must be reachable
+             from the homepage, not only from the privacy notice. -->
+        <a href="/privacy#your-privacy-choices">Your Privacy Choices</a>
+        <a href="/security">Security</a>
+        <a href="/trust">Trust</a>
+        <a href="/legal">Legal</a>
+        <a href="/support">Support</a>
+        <a href="/learn">Browse the guide library</a>
+        <a href="/reports/2026-11">Nov 2026 agent report</a>
+        <a href="/llm-context.md">Machine-readable context</a>
+      </div>
+    </div>
+    <div class="shell" data-tools-we-use style="margin-top:12px;font-size:14px;">
+      <strong>Built with</strong>
+      <ul style="list-style:none;margin:6px 0 0;padding:0;">
+        <li><a href="https://sendpulse.com/?utm_source=thumbgate&amp;utm_medium=referral&amp;utm_campaign=startup_program" rel="noopener" style="display:inline-flex;align-items:center;gap:8px;"><img src="/assets/partners/sendpulse-logo.svg" alt="SendPulse" width="94" height="14" loading="lazy" decoding="async"></a></li>
+      </ul>
+    </div>
+    <div class="shell" data-listed-on style="margin-top:12px;font-size:14px;">
+      <strong>Listed on</strong>
+      <ul style="list-style:none;margin:6px 0 0;padding:0;">
+        <li><a href="https://toolindex.net/?ref=listed" target="_blank" rel="nofollow noopener">Tool Index</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <!-- AEO discovery strings (script so they do not inflate visible homepage word budget) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "relatedLink": {
+      "@type": "WebPage",
+      "url": "https://thumbgate.ai/guides/developer-machine-supply-chain-guardrails",
+      "name": "Developer Machine Supply Chain Guardrails — npm, PyPI, Docker, and CLI compromise paths"
+    },
+    "significantLink": "https://thumbgate.ai/guides/developer-machine-supply-chain-guardrails"
+  }
+  </script>
+  <!-- keep href path pin for tests that match the site-relative guide URL -->
+  <link rel="related" href="/guides/developer-machine-supply-chain-guardrails" title="Developer Machine Supply Chain Guardrails — npm, PyPI, Docker, and CLI compromise paths">
+
+  <script>
+    'use strict';
+    const gaMeasurementId = '__GA_MEASUREMENT_ID__';
+    const serverVisitorId = '__SERVER_VISITOR_ID__';
+    const serverSessionId = '__SERVER_SESSION_ID__';
+    const serverAcquisitionId = '__SERVER_ACQUISITION_ID__';
+    const serverTelemetryCaptured = '__SERVER_TELEMETRY_CAPTURED__' === 'true';
+
+    window.plausible = window.plausible || function () {
+      (window.plausible.q = window.plausible.q || []).push(arguments);
+    };
+
+    // Global Privacy Control / Do Not Track. CCPA-CPRA treats GPC as a valid
+    // opt-out preference signal, so it must actually suppress the emit rather
+    // than merely be described in the privacy notice.
+    function privacySignalOptOut() {
+      try {
+        return navigator.globalPrivacyControl === true
+          || navigator.doNotTrack === '1'
+          || window.doNotTrack === '1';
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function sendFirstPartyTelemetry(eventName, props) {
+      if (privacySignalOptOut()) return;
+      const payload = JSON.stringify({
+        event: eventName,
+        page: '/',
+        source: 'homepage',
+        visitorId: serverVisitorId || undefined,
+        sessionId: serverSessionId || undefined,
+        acquisitionId: serverAcquisitionId || undefined,
+        props: props || {},
+      });
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/v1/telemetry/ping', new Blob([payload], { type: 'application/json' }));
+          return;
+        }
+        fetch('/v1/telemetry/ping', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(function () {});
+      } catch (_) {}
+    }
+
+    function sendGa4Event(eventName, params) {
+      if (privacySignalOptOut()) return;
+      if (!gaMeasurementId || typeof window.gtag !== 'function') return;
+      window.gtag('event', eventName, params || {});
+    }
+
+    function captureOfferInterest(ctaId, placement) {
+      if (privacySignalOptOut()) return;
+      const props = {
+        ctaId: ctaId || 'homepage_pro_checkout',
+        ctaPlacement: placement || 'homepage',
+        planId: 'pro',
+        value: Number('__PRO_PRICE_DOLLARS__'),
+        currency: 'USD',
+      };
+      window.plausible('pro_offer_click', { props: props });
+      sendFirstPartyTelemetry('cta_click', props);
+    }
+
+    document.querySelectorAll('[data-offer-link]').forEach(function (link) {
+      link.addEventListener('click', function () {
+        captureOfferInterest(link.dataset.ctaId, 'page_anchor');
+      });
+    });
+
+    const checkoutForm = document.querySelector('[data-primary-checkout]');
+    if (checkoutForm) {
+      checkoutForm.querySelector('a[href="/checkout/pro"]').addEventListener('click', function () {
+        if (privacySignalOptOut()) return;
+        const props = {
+          ctaId: 'homepage_pro_checkout',
+          ctaPlacement: 'offers',
+          planId: 'pro',
+          value: Number('__PRO_PRICE_DOLLARS__'),
+          currency: 'USD',
+        };
+        window.plausible('checkout_start', { props: props });
+        // begin_checkout itself fires once on /checkout/pro (scripts/ga-tag.js), so the click is its own event.
+        sendGa4Event('checkout_cta_click', props);
+        sendFirstPartyTelemetry('checkout_start', props);
+      });
+    }
+
+    document.querySelectorAll('.faq-q').forEach(function (button, index) {
+      var panel = button.nextElementSibling;
+      if (panel) { panel.id = panel.id || 'faq-a-' + (index + 1); button.setAttribute('aria-controls', panel.id); }
+      button.addEventListener('click', function () {
+        const item = button.closest('.faq-item');
+        const open = item.classList.toggle('open');
+        button.setAttribute('aria-expanded', String(open));
+      });
+    });
+
+
+
+
+    (function initHeroThumb() {
+      const down = document.getElementById('hero-thumb-down');
+      const target = document.getElementById('preview-app');
+      if (!down || !target) return;
+      down.addEventListener('click', function () {
+        down.classList.add('is-lit');
+        window.setTimeout(function () { down.classList.remove('is-lit'); }, 700);
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const input = document.getElementById('tg-input');
+        if (input) window.setTimeout(function () { input.focus({ preventScroll: true }); }, 400);
+      });
+    })();
+
+    // "Watch it block rm -rf": open the tester with the sample commands and run it.
+    document.querySelectorAll('[data-run-sample]').forEach(function (link) {
+      link.addEventListener('click', function () {
+        // The tester mounts from a deferred script: wait for it (up to 4 s) instead of giving up after one try.
+        let tries = 0;
+        (function runWhenMounted() {
+          const sample = document.getElementById('tg-sample');
+          const run = document.getElementById('tg-run');
+          if (sample && run) { sample.click(); run.click(); return; }
+          if (++tries < 20) window.setTimeout(runWhenMounted, 200);
+        })();
+      });
+    });
+
+    if (!serverTelemetryCaptured) {
+      sendFirstPartyTelemetry('page_view', { landingPath: '/' });
+    } else {
+      // The server already counted the page view. This beacon only proves a browser ran the page, so the owner
+      // console can count browser-confirmed visitors apart from crawlers; it is not another page view.
+      sendFirstPartyTelemetry('browser_confirmed', { landingPath: '/' });
+    }
+  </script>
+
+<script>
+  (function () {
+    var BASE = 'npx thumbgate init --agent claude';
+    // Every copied install says where it came from (--ref <campaign or page>), so `thumbgate init` can report it.
+    // A flag, not an environment variable, so the same command works in Windows shells too.
+    var REF = String(new URLSearchParams(location.search).get('utm_source') || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    if (REF.length < 2) REF = 'home';
+    var CMD = BASE + ' --ref ' + REF;
+    // The page shows one command (BASE). Only the copied text carries --ref, so the display never drifts from the install step.
+    function legacyCopy() {
+      var ta = document.createElement('textarea');
+      ta.value = CMD;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    }
+    document.querySelectorAll('[data-copy-install]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.dataset.copyBusy) return;
+        btn.dataset.copyBusy = '1';
+        var prev = btn.textContent;
+        var done = false;
+        // Every tap gets a visible answer: Orion saw a phone visitor (iOS Firefox) tap Copy repeatedly with no change,
+        // so a clipboard promise that never settles falls back after 1 s instead of leaving the button silent.
+        var flash = function (msg) {
+          if (done) return;
+          done = true;
+          btn.textContent = msg;
+          setTimeout(function () { btn.textContent = prev; delete btn.dataset.copyBusy; }, 1800);
+        };
+        var fallback = function () { if (!done) flash(legacyCopy() ? 'Copied' : 'Copy blocked — select it manually'); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          setTimeout(fallback, 1000);
+          try { navigator.clipboard.writeText(CMD).then(function () { flash('Copied'); }, fallback); } catch (e) { fallback(); }
+        } else { fallback(); }
+      });
+      // Tapping the command itself copies it too: visitors tap the code, not only the small Copy button.
+      var pre = btn.closest('pre.cc-cmd');
+      var code = pre && pre.querySelector('code');
+      if (code) {
+        code.style.cursor = 'copy';
+        code.addEventListener('click', function () { if (!window.getSelection || !String(window.getSelection())) btn.click(); });
+      }
+    });
+    var loginBar = document.getElementById('paidLoginBar');
+    var loginBtn = document.getElementById('navPaidLoginBtn');
+    var dashLink = document.getElementById('navPaidDashboardLink');
+    var keyPanel = document.getElementById('paidLoginKeyPanel');
+    var keyToggle = document.getElementById('paidLoginKeyToggle');
+    var keyInput = document.getElementById('paidLoginKeyInput');
+    var statusEl = document.getElementById('paidLoginStatus');
+    var loginSubmitting = false;
+    async function syncPaidAuthSession() {
+      try {
+        var res = await fetch('/v1/auth/session', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        var data = await res.json();
+        if (data && data.authenticated && dashLink) {
+          dashLink.style.display = 'inline-flex';
+          if (loginBtn) loginBtn.textContent = data.ssoProvider ? '✓ Signed in' : 'Switch key';
+        }
+      } catch (e) {}
+    }
+    window.tgTogglePaidKeyBox = function (forceOpen) {
+      if (!keyPanel) return;
+      var open = typeof forceOpen === 'boolean' ? forceOpen : keyPanel.hasAttribute('hidden');
+      if (open) {
+        keyPanel.removeAttribute('hidden');
+        keyPanel.style.display = 'flex';
+        if (keyToggle) keyToggle.setAttribute('aria-expanded', 'true');
+        if (keyInput) keyInput.focus();
+      } else {
+        keyPanel.setAttribute('hidden', '');
+        keyPanel.style.display = 'none';
+        if (keyToggle) keyToggle.setAttribute('aria-expanded', 'false');
+      }
+    };
+    window.tgTogglePaidLogin = function (forceOpen) {
+      if (!loginBar) return;
+      var open = typeof forceOpen === 'boolean' ? forceOpen : loginBar.hasAttribute('hidden');
+      if (open) {
+        loginBar.removeAttribute('hidden');
+        if (loginBtn) loginBtn.setAttribute('aria-expanded', 'true');
+        window.tgTogglePaidKeyBox(false);
+        var ssoWrap = document.getElementById('paidLoginSsoButtons');
+        var primarySso = (ssoWrap && ssoWrap.querySelector('a')) || keyToggle;
+        if (primarySso) primarySso.focus();
+      } else {
+        loginBar.setAttribute('hidden', '');
+        if (loginBtn) loginBtn.setAttribute('aria-expanded', 'false');
+        window.tgTogglePaidKeyBox(false);
+      }
+    };
+    window.tgSubmitPaidLogin = async function () {
+      if (loginSubmitting) return;
+      var key = keyInput ? String(keyInput.value || '').trim() : '';
+      if (!key) {
+        window.tgTogglePaidKeyBox(true);
+        if (statusEl) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Paste your THUMBGATE_API_KEY or Pro key first.'; }
+        if (keyInput) keyInput.focus();
+        return;
+      }
+      loginSubmitting = true;
+      if (statusEl) { statusEl.style.color = 'var(--cyan)'; statusEl.textContent = 'Verifying key...'; }
+      try {
+        var res = await fetch('/v1/auth/session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: key })
+        });
+        if (!res.ok) throw new Error('Invalid API key');
+        if (keyInput) keyInput.value = '';
+        window.location.href = '/dashboard';
+      } catch (err) {
+        if (statusEl) { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Key rejected — check your Pro or operator key and try again.'; }
+      } finally {
+        loginSubmitting = false;
+      }
+    };
+    syncPaidAuthSession();
+    if (window.location.hash === '#login') window.tgTogglePaidLogin(true);
+  })();
+</script>
+<script src="/js/connect-panel.js" defer></script>
+<script src="/tg-analytics.js"></script>
+<script>if (typeof tgUtm === 'function') tgUtm();</script>
+<script>
+// Latest release, read live from npm through /v1/version/latest (never the site build's own version).
+(function () {
+  var badge = document.querySelector('[data-release-badge]');
+  if (!badge || !window.fetch) return; // the footer swap below also needs the badge's fetch
+  fetch('/v1/version/latest', { headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || !/^\d+\.\d+\.\d+$/.test(d.version || '')) return;
+    // The footer is stamped with the repo version at build time, which can be ahead of npm for ~10 min
+    // after a release (or longer if a publish fails), so it shows the published version too.
+    var footer = document.querySelector('[data-footer-version]');
+    if (footer) footer.textContent = 'ThumbGate · MIT License · v' + d.version;
+    badge.firstChild.nodeValue = 'Latest release ';
+    badge.querySelector('[data-release-version]').textContent = 'v' + d.version;
+    var when = d.publishedAt ? new Date(d.publishedAt) : null;
+    if (when && !isNaN(when)) badge.querySelector('[data-release-date]').textContent = '· ' + when.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>
